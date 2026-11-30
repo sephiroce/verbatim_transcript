@@ -1,0 +1,19 @@
+{
+  "models": {
+    "encoder": "models/zipformer/encoder-epoch-99-avg-1.int8.onnx",
+    "decoder": "models/zipformer/decoder-epoch-99-avg-1.onnx",
+    "joiner": "models/zipformer/joiner-epoch-99-avg-1.int8.onnx",
+    "tokens": "models/zipformer/tokens.txt",
+    "segmentation": "models/pyannote/model.int8.onnx",
+    "embedding": "models/campplus.onnx",
+    "separation": "models/conv_tasnet_base_libri2mix.pt"
+  },
+  "threads": 2,
+  "separator_device": "auto",
+  "speaker_threshold": 0.65,
+  "max_speakers": 8,
+  "hop_seconds": 0.75,
+  "lookahead_seconds": 0.75,
+  "separation_context_seconds": 0.28,
+  "endpoint_seconds": 0.65
+}

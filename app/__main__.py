@@ -1,0 +1,73 @@
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+import signal
+import sys
+from threading import Event
+
+from app.audio import list_devices
+from app.models import ROOT, Settings
+from app.session import Transcript, run_session
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="회의록 속기 · 로컬 한국어 다화자 전사")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ui", action="store_true", help="자막 창 실행")
+    mode.add_argument("--list-devices", action="store_true", help="시스템 오디오/마이크 장치 보기")
+    mode.add_argument("--wav", type=Path, help="WAV 파일을 로컬에서 전사")
+    parser.add_argument("--mic", metavar="ID", help="시스템 오디오와 함께 캡처할 마이크 ID")
+    parser.add_argument("--config", type=Path, default=ROOT / "configs/default.json")
+    parser.add_argument("--output", type=Path, help="확정 전사를 UTF-8 TXT로 저장")
+    parser.add_argument("--benchmark", type=Path, help="실행 지표를 JSON으로 저장")
+    args = parser.parse_args()
+
+    try:
+        if args.list_devices:
+            for device in list_devices():
+                kind = "시스템" if device.loopback else "마이크"
+                print(f"{kind}\t{device.name}\t{device.id}")
+            return 0
+
+        settings = Settings.load(args.config)
+        if args.ui:
+            from app.ui import launch
+
+            launch(settings)
+            return 0
+        if args.mic and not any(d.id == args.mic and not d.loopback for d in list_devices()):
+            raise ValueError("--list-devices에서 확인한 마이크 ID를 입력하세요.")
+
+        transcript = Transcript()
+        stop = Event()
+
+        def emit(event):
+            transcript.update(event)
+            if event.final and event.text:
+                print(f"{event.speaker}: {event.text}", flush=True)
+
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+        previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
+        try:
+            result = run_session(
+                settings, stop, emit, lambda msg: print(msg, file=sys.stderr), lambda _: None,
+                wav=args.wav, microphone=args.mic,
+            )
+        finally:
+            signal.signal(signal.SIGINT, previous)
+            if args.output:
+                transcript.save(args.output)
+        if args.benchmark:
+            measurements = asdict(result)
+            measurements["rtf"] = result.rtf
+            args.benchmark.write_text(json.dumps(measurements, indent=2), encoding="utf-8")
+        return 0
+    except Exception as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

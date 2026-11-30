@@ -1,0 +1,599 @@
+# 회의록 속기
+
+## 1. Objective
+
+오픈소스 및 공개 사전학습 모델을 사용하여 Windows PC에서 로컬로 동작하는 실시간 다화자 회의 음성인식 시스템을 개발한다.
+
+가장 중요한 목표는 제한된 하드웨어 자원에서도 실시간으로 동작하는 것이다.
+
+Windows Live Caption과 같은 사용 흐름으로 Windows에서 재생되는 시스템 오디오를 받아 한국어 음성을 실시간으로 전사하고, 화자별 발화를 A, B, C 등으로 구분하여 출력한다. 회의 앱, 브라우저, 동영상, 통화, 미디어 플레이어 등 앱 종류에 관계없이 시스템 재생 오디오 전체를 수집한다. 입력 오디오에서 발화를 감지하여 텍스트로 변환한다.
+
+Windows 11에서는 WASAPI 루프백으로 재생 장치의 혼합 오디오를 수집한다. 기본 재생 장치 변경을 따라가고 여러 장치에서 동시에 재생되는 경우도 지원 대상으로 둔다. 마이크는 자신의 발화까지 전사하려는 사용자가 별도로 켤 수 있는 선택 입력이다. 여러 재생 장치나 마이크를 함께 사용할 때는 오디오 시간축을 맞추고 같은 발화가 중복 출력되지 않도록 한다. WASAPI 루프백이 제공하는 범위와 보호된 오디오 및 독점 모드의 제약은 [Microsoft WASAPI 문서](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording)를 참조한다.
+
+출력 예시:
+
+```text
+A: 오늘 회의를 시작하겠습니다.
+B: 개발 일정은 어떻게 되나요?
+C: 다음 주까지 가능합니다.
+A: 그러면 그렇게 진행하시죠.
+```
+
+여러 화자가 동시에 발화하는 Overlapped Speech 상황에서도 각각의 발화를 분리하여 인식하고 올바른 화자에게 할당해야 한다.
+
+## 2. Hardware Constraints
+
+- OS: Windows 11
+- GPU: NVIDIA RTX 3050 8GB
+- Windows Native 실행 우선
+- 단일 GPU
+- 단일 회의 세션
+- 시스템 재생 장치의 원래 채널 형식으로 수집하고, 모델별 샘플레이트와 채널 수에 맞춰 변환
+- 선택 입력은 단일 채널 마이크
+- 제한적인 CPU 및 GPU 연산 자원 고려
+
+RTX 3090이나 고성능 서버 GPU를 전제로 설계하지 않는다.
+
+가능한 한 sherpa-onnx 기반 모델과 경량 ONNX 모델을 활용한다.
+
+CPU에서 실시간으로 처리 가능한 기능은 CPU에서 처리하고, GPU는 Speech Separation 등 상대적으로 연산량이 높은 기능에 우선 할당한다.
+
+모든 모델이 동시에 GPU에 로딩되는 구조를 피한다.
+
+## 3. Functional Requirements
+
+필수 기능:
+
+- WASAPI 루프백을 통한 앱 구분 없는 실시간 시스템 오디오 입력
+- 기본 재생 장치 변경 및 여러 재생 장치의 동시 출력 지원
+- 선택적 실시간 마이크 입력
+- 한국어 Streaming ASR
+- Speaker Diarization
+- Speaker ID Tracking
+- Overlapped Speech Detection
+- Speech Separation
+- Speaker-attributed ASR
+- 실시간 화자별 텍스트 출력
+- TXT 파일 저장
+- 모든 추론의 로컬 실행
+- 네트워크 연결 없이 추론 가능
+
+개발 범위에서 제외하는 기능:
+
+- 회의 내용 요약
+- LLM
+- 번역
+- 화자 실명 식별
+- 사전 화자 등록
+- 사용자에게 Timestamp 표시
+- Action Item 추출
+- 데이터베이스
+- 사용자 인증
+- 외부 AI API
+- 신규 모델 학습
+
+내부적인 모델 간 정렬 및 처리에는 Timestamp 또는 Audio Sample Index를 사용할 수 있다.
+
+## 4. Model Selection Principles
+
+모델 선정 시 다음 우선순위를 적용한다.
+
+1. sherpa-onnx 공식 지원 모델
+2. 경량 ONNX 기반 공개 모델
+3. 기타 경량 공개 모델
+4. PyTorch 기반 모델
+
+단순히 가장 높은 Benchmark 성능을 가진 모델을 선택하지 않는다.
+
+실제 한국어 회의 환경에서의 인식 성능, 실시간 처리 가능 여부, GPU 메모리 사용량, Windows 호환성을 종합적으로 고려한다.
+
+각 모델의 코드와 가중치 라이선스를 확인한다.
+
+## 5. Automatic Speech Recognition
+
+### Primary ASR
+
+다음 모델을 기본 ASR로 사용한다.
+
+```text
+sherpa-onnx-streaming-zipformer-korean-2024-06-16
+```
+
+공식 모델:
+
+https://huggingface.co/k2-fsa/sherpa-onnx-streaming-zipformer-korean-2024-06-16
+
+권장 구성:
+
+- INT8 Encoder
+- FP32 Decoder
+- INT8 Joiner
+- CPU Inference
+- True Streaming
+- Greedy Search를 초기 설정으로 사용
+- 필요시 Modified Beam Search 검토
+
+공식 Python API 및 Streaming Recognizer 구현을 재사용한다.
+
+### Shared ASR Model
+
+화자마다 별도의 ASR 모델을 로딩하지 않는다.
+
+ASR Recognizer는 하나만 생성하며, 각 화자는 독립적인 Streaming State를 가진다.
+
+```text
+Shared Zipformer Recognizer
+  ├── Speaker A Stream
+  ├── Speaker B Stream
+  ├── Speaker C Stream
+  └── Speaker N Stream
+```
+
+가능한 경우 sherpa-onnx의 Multi-stream Decoding API를 활용한다.
+
+화자별 Audio Stream에 시간 순서대로 음성을 입력하고, 중복 입력과 Chunk Boundary에서의 발화 누락을 방지한다.
+
+동일 화자의 서로 멀리 떨어진 발화를 무조건 이어 붙이지 않고 Endpoint 및 발화 경계를 고려하여 Stream State를 관리한다.
+
+### Alternative ASR
+
+Zipformer의 한국어 인식 성능이 충분하지 않을 경우 다음 모델을 비교한다.
+
+- sherpa-onnx Korean Offline Zipformer
+- sherpa-onnx SenseVoice Small
+- sherpa-onnx Whisper
+- faster-whisper
+
+Qwen3-ASR은 사용하지 않는다.
+
+ASR 모델은 Configuration을 통해 교체할 수 있도록 구현한다.
+
+## 6. Speaker Diarization
+
+가능한 한 sherpa-onnx 기반으로 구현한다.
+
+우선 검토 대상:
+
+- sherpa-onnx-pyannote-segmentation-3-0
+- sherpa-onnx에서 지원하는 경량 Speaker Segmentation 모델
+- sherpa-onnx Speaker Embedding Extractor
+- ERes2Net
+- ECAPA-TDNN
+- Silero VAD
+
+sherpa-onnx의 [Speaker Diarization API](https://k2-fsa.github.io/sherpa/onnx/c-api/html/speaker_diarization.html)는 오프라인 방식이다. 실시간 화자 분류에는 짧은 오디오 구간을 순차적으로 분석하고 구간 간 화자 ID를 연결하는 처리가 필요하다.
+
+필요한 경우 다음 구조를 구현한다.
+
+```text
+Rolling Audio Window
+        ↓
+Speaker Segmentation
+        ↓
+Local Speaker Activity
+        ↓
+Speaker Embedding
+        ↓
+Online Speaker Tracking
+        ↓
+Global Speaker ID
+```
+
+전체 회의 데이터를 매번 다시 처리하거나 전체 음원을 반복적으로 Clustering하는 방식을 피한다.
+
+Rolling Window 간 Local Speaker ID를 Global Speaker ID로 매핑한다.
+
+회의 전체에서 Speaker ID가 일관되게 유지되어야 한다.
+
+초기 설정 후보:
+
+- Processing Window: 5~10초
+- Window Hop: 0.5~1초
+- Maximum Speakers: 8명
+- Minimum Speaker Duration: 실험을 통해 결정
+- Speaker Matching Threshold: 실험을 통해 결정
+
+위 설정은 고정 요구사항이 아니며 모델의 실제 입력 조건과 측정 결과에 따라 변경한다.
+
+Sherpa 기반 Diarization의 성능이나 개발 복잡도가 적절하지 않다면 NVIDIA Streaming Sortformer 또는 Nemotron Diarization을 대체 후보로 검토한다.
+
+GPU 사용량이 적은 Streaming Diarization 모델이 더 적합하다면 CPU-only 원칙을 완화할 수 있다.
+
+## 7. Overlapped Speech Processing
+
+말 겹침 처리는 본 프로젝트의 필수 기능이다.
+
+단순히 두 명 이상의 화자가 동시에 발화하는 구간을 검출하는 것으로 완료해서는 안 된다.
+
+실제로 각 화자의 음성을 분리하고 독립적으로 ASR을 수행해야 한다.
+
+### Speech Separation Model Candidates
+
+다음 모델을 우선 검토한다.
+
+- Conv-TasNet 계열 경량 모델
+- Alibaba MossFormer2 SS 16K
+- Pyannote ToTaToNet
+- SpeechBrain SepFormer
+- 기타 공개된 경량 Speech Separation 모델
+
+MossFormer2 공식 모델:
+
+https://huggingface.co/alibabasglab/MossFormer2_SS_16K
+
+가능하면 ONNX 기반 구현을 우선 검토하고, 실제 ONNX Runtime CUDA 호환성과 성능을 확인한다.
+
+비공식 ONNX 변환 모델을 사용하는 경우 원본 모델과의 수치적 일치 여부, 라이선스 및 모델 출처를 검증한다.
+
+sherpa-onnx의 Spleeter 및 UVR처럼 음악과 보컬을 분리하는 모델을 다화자 Speech Separation 모델로 사용해서는 안 된다.
+
+### Conditional Separation
+
+Speech Separation은 중첩 발화가 감지된 구간에 대해서만 수행한다.
+
+일반 발화는 원본 음성을 그대로 ASR에 전달한다.
+
+단, 중첩 발화 전후의 충분한 문맥을 포함하여 Separation을 수행해야 한다.
+
+중첩된 프레임만 잘라 독립적으로 처리함으로써 발화 경계에서 음성 및 인식 정보가 손실되지 않도록 한다.
+
+초기 구현은 최대 두 명의 동시 발화를 지원한다.
+
+세 명 이상의 동시 발화는 추후 확장 대상으로 관리하고, 지원하지 못하는 경우 이를 명확히 기록한다.
+
+## 8. Speaker Tracking
+
+Speech Separation 모델이 출력하는 Channel Index를 실제 Speaker ID로 사용하지 않는다.
+
+다음과 같은 문제가 발생할 수 있다.
+
+```text
+Window 1:
+Channel 0 = Speaker A
+Channel 1 = Speaker B
+
+Window 2:
+Channel 0 = Speaker B
+Channel 1 = Speaker A
+```
+
+이를 해결하기 위해 다음 정보를 활용한다.
+
+- Speaker Embedding Similarity
+- Existing Speaker Cache
+- Temporal Continuity
+- Diarization Speaker Activity
+- Overlapping Window Consistency
+
+Speaker Cache는 가능한 한 신뢰도가 높은 단일 화자 음성에서 추출한 Embedding을 이용하여 갱신한다.
+
+Separation Artifact가 심한 음성으로 Speaker Cache를 오염시키지 않도록 한다.
+
+화자 매칭 신뢰도가 낮은 경우 강제로 기존 화자에게 할당하지 않고 잠정 ID 또는 Unknown 상태로 관리한다.
+
+## 9. System Architecture
+
+```text
+WASAPI Loopback (System Audio) / Optional Microphone
+        |
+        v
+Audio Ring Buffer
+        |
+        v
+VAD / Speaker Segmentation
+        |
+        v
+Online Speaker Tracking
+        |
+        v
+Overlap Detection
+        |
+        +-----------------------+
+        |                       |
+  Single Speaker          Multiple Speakers
+        |                       |
+        |                Speech Separation
+        |                     (GPU)
+        |                       |
+        |                Speaker Matching
+        |                       |
+        +-----------+-----------+
+                    |
+                    v
+          Speaker Audio Router
+                    |
+                    v
+       Shared Sherpa Zipformer ASR
+            (CPU / INT8)
+                    |
+                    v
+       Speaker-specific ASR Streams
+                    |
+                    v
+         Transcript Aggregator
+                    |
+                    v
+        Real-time Transcript UI
+                    |
+                    v
+               TXT Export
+```
+
+위 구조는 초기 설계안이다.
+
+실제 성능을 측정한 결과에 따라 더 효율적인 구조가 확인된다면 근거를 문서화하고 변경할 수 있다.
+
+Diarization 결과가 확정되기 전에 ASR을 먼저 실행하는 병렬 구조도 비교할 수 있다.
+
+동일 오디오 구간에 대해 여러 경로에서 생성된 결과가 중복 출력되지 않도록 한다.
+
+## 10. Resource Optimization
+
+본 프로젝트의 핵심 설계 제약이다.
+
+다음 원칙을 적용한다.
+
+- ASR 모델은 한 번만 로딩
+- 화자별 Streaming State만 독립적으로 관리
+- CPU 기반 INT8 추론 우선
+- ONNX Runtime 활용
+- GPU 모델 수 최소화
+- Speech Separation은 필요한 구간에서만 실행
+- FP16 또는 INT8은 실제 성능과 호환성을 확인한 후 적용
+- 모델별 CPU Thread 수 최적화
+- Thread Oversubscription 방지
+- Audio Ring Buffer의 최대 크기 제한
+- Inference Queue의 최대 크기 제한
+- 불필요한 Audio Copy 방지
+- 장시간 실행 시 메모리 누수 방지
+- GPU OOM 발생 시 명확한 오류 보고 및 복구
+
+모델 크기가 작다는 이유만으로 실제 GPU 메모리 사용량이나 추론 속도가 충분하다고 가정하지 않는다.
+
+GPU 메모리 사용량과 CPU 사용량을 직접 측정한다.
+
+초기 성능 목표:
+
+```text
+GPU Hardware: RTX 3050 8GB
+Peak Application VRAM: 5GB 이하 목표
+Normal Speech Latency: 2~5초
+Overlapped Speech Latency: 5~10초
+End-to-End Processing RTF: 1.0 미만
+Continuous Operation: 60분 이상
+Dropped Audio Frames: 0
+```
+
+위 목표는 실제 측정 결과를 기반으로 조정하되 RTX 3050 8GB에서 정상 동작해야 한다는 조건은 유지한다.
+
+일반 발화와 중첩 발화가 지속되는 조건을 각각 측정한다.
+
+## 11. User Interface
+
+최소 기능만 구현한다.
+
+- 시스템 오디오 캡처 상태 표시
+- 선택적 마이크 켜기 및 장치 선택
+- Start
+- Stop
+- 실시간 화자별 텍스트 출력
+- TXT 저장
+- 모델 로딩 상태
+- CPU 및 GPU 사용량 확인
+
+출력 예시:
+
+```text
+A: 오늘 회의를 시작하겠습니다.
+B: 첫 번째 안건은 무엇인가요?
+A: 모델 성능 평가입니다.
+C: 평가 데이터는 준비되었습니다.
+```
+
+사용자에게 Timestamp를 표시하지 않는다.
+
+회의 내용 요약은 수행하지 않는다.
+
+UI 개발에 앞서 CLI 환경에서 전체 Pipeline의 정상 동작을 먼저 검증한다.
+
+## 12. Implementation Phases
+
+### Phase 0: Environment Verification
+
+- Windows 환경 조사
+- WASAPI 루프백으로 시스템 오디오 캡처 검증
+- CPU 및 GPU 확인
+- NVIDIA Driver 및 CUDA 확인
+- Python 가상환경 구성
+- sherpa-onnx 설치
+- 모델 다운로드
+- ONNX Runtime 호환성 확인
+- 각 모델의 라이선스 확인
+- 개별 모델 Smoke Test
+
+기존 시스템 전역 설정을 불필요하게 변경하지 않는다.
+
+### Phase 1: Sherpa Streaming ASR
+
+- WASAPI 루프백으로 시스템 재생 오디오 수집 및 모델 입력 형식 변환
+- 기본 재생 장치 전환 및 여러 장치 동시 재생 처리
+- 선택적 마이크 입력 및 입력 간 시간축 정렬
+- Korean Zipformer Streaming ASR
+- CPU INT8 추론
+- Partial 및 Final Result 관리
+- 여러 독립 Stream 처리
+- CPU 사용량 및 RTF 측정
+
+### Phase 2: Speaker Diarization
+
+- Speaker Segmentation
+- Speaker Embedding
+- Online Speaker Tracking
+- Overlap Detection
+- Speaker-specific ASR Routing
+- A, B, C 형태의 실시간 출력
+
+### Phase 3: Speech Separation
+
+- 경량 Separation 모델 비교
+- RTX 3050 GPU 추론 검증
+- 중첩 발화 구간 분리
+- Chunk Boundary 처리
+- Speaker Channel Permutation 해결
+- 분리 음원의 독립 ASR
+- 일반 발화와 중첩 발화 결과 병합
+
+### Phase 4: Optimization
+
+- CPU/GPU 부하 최적화
+- GPU 메모리 최적화
+- Thread 수 최적화
+- Queue 및 Buffer 최적화
+- 장시간 실행 안정성
+- 실제 End-to-End Latency 측정
+
+### Phase 5: UI and Packaging
+
+- 간단한 로컬 UI
+- TXT 저장
+- Windows 설치 스크립트
+- 실행 스크립트
+- README 작성
+
+## 13. Evaluation
+
+실제 모델을 실행하고 다음 항목을 측정한다.
+
+ASR:
+
+- Korean CER
+- WER
+- 일반 발화 인식 정확도
+- 중첩 발화 인식 정확도
+
+Diarization:
+
+- DER
+- Speaker Confusion
+- Speaker ID Switch
+- Overlap Detection Accuracy
+
+Speech Separation:
+
+- SI-SDR Improvement
+- Separation 전후 CER 비교
+- Speaker Matching Accuracy
+- 중첩 구간의 발화 누락률
+
+End-to-End:
+
+- Speaker-attributed CER
+- cpCER 또는 cpWER
+- End-to-End Latency
+- RTF
+- Peak VRAM
+- CPU Usage
+- RAM Usage
+- Audio Frame Drop
+- 60분 연속 실행 안정성
+
+한국어 개별 화자 음원을 혼합하여 중첩 발화 테스트 데이터를 생성하고, Reference Transcript를 이용하여 정량 평가한다.
+
+실제 회의실 환경의 음성에서도 추가로 평가한다.
+
+다음 시나리오는 반드시 포함한다.
+
+1. 단일 화자
+2. 두 화자 교대 발화
+3. 세 명 이상의 회의
+4. 짧은 Backchanneling
+5. 두 화자 동시 발화
+6. 지속적으로 중첩되는 발화
+7. 중첩 발화 이후 일반 발화 복귀
+8. 장시간 발화하지 않은 화자의 재등장
+9. 소음 및 Reverberation
+10. 60분 이상 연속 실행
+11. 마이크를 끈 상태에서 브라우저, 통화 앱, 미디어 플레이어의 재생 음성 전사
+12. 여러 앱의 동시 재생, 기본 재생 장치 변경 및 여러 재생 장치의 동시 출력
+13. 시스템 재생과 마이크를 함께 사용할 때의 화자 추적 및 중복 발화 처리
+
+분리된 음원의 음질뿐 아니라 최종 ASR 정확도 개선 여부를 중요하게 평가한다.
+
+## 14. Software Structure
+
+불필요한 추상화 및 복잡한 인프라 구축을 피한다.
+
+```text
+project/
+  app/
+    audio/
+    asr/
+    diarization/
+    separation/
+    speaker_tracking/
+    pipeline/
+    transcript/
+  frontend/
+  models/
+  configs/
+  scripts/
+  tests/
+  benchmarks/
+  outputs/
+  docs/
+  README.md
+  AGENTS.md
+  Work.md
+  setup.ps1
+  run.ps1
+```
+
+모델 경로, Device, Thread 수, Chunk Size, Threshold, Precision 등은 Configuration으로 관리한다.
+
+개별 모델을 쉽게 교체할 수 있도록 구현한다.
+
+## 15. Development Principles
+
+- 설계 문서 작성에 그치지 않고 실제 실행 가능한 시스템을 구현한다.
+- sherpa-onnx를 최대한 활용한다.
+- 모델 학습을 수행하지 않는다.
+- 공식 Repository 및 Model Card를 우선 참조한다.
+- 존재하지 않는 모델이나 API를 가정하지 않는다.
+- 각 단계에서 실제 모델을 실행하고 검증한다.
+- 측정하지 않은 성능을 실제 측정 결과처럼 보고하지 않는다.
+- RTX 3050 8GB보다 높은 사양을 전제로 문제를 해결하지 않는다.
+- GPU 메모리가 부족하다는 이유로 필수적인 중첩 발화 처리 기능을 제거하지 않는다.
+- 필요시 더 경량인 모델이나 효율적인 Pipeline으로 변경한다.
+- 불필요한 UI 개발과 Over-engineering을 피한다.
+- 실제 사용자 개입이 필요한 경우에만 질문한다.
+- 사용자 승인 없이 시스템 전역 설정을 변경하거나 파괴적인 명령을 실행하지 않는다.
+
+## 16. Deliverables
+
+- 전체 실행 가능한 소스코드
+- 모델 다운로드 스크립트
+- Windows 설치 스크립트
+- 실행 스크립트
+- 실시간 화자별 전사 UI
+- 모델 Configuration
+- 테스트 및 Benchmark 코드
+- 실제 측정 결과
+- 모델 선정 근거
+- 모델 라이선스 및 제한사항
+- README.md
+- AGENTS.md
+- Work.md
+
+## 17. Start Working
+
+현재 작업 디렉터리와 개발 환경을 먼저 조사하라.
+
+AGENTS.md의 작업 지침과 이 문서의 요구사항을 기준으로 구현 계획을 수립한 후, Phase 0부터 검증한다.
+
+구현 과정에서 발생하는 모델 호환성 문제 및 실행 오류를 직접 분석하고 수정하라.
+
+각 Phase의 완료 여부는 실제 실행 결과와 테스트를 기반으로 판단하라.
+
+프로젝트의 최종 목표는 RTX 3050 8GB가 장착된 일반 Windows PC에서 시스템 재생 오디오에서 한국어 다화자 음성을 로컬에서 실시간으로 전사하는 것이다.
+
+가능한 한 sherpa-onnx와 경량 ONNX 모델을 활용하고, 제한된 하드웨어에서 말 겹침까지 처리할 수 있는 효율적인 시스템을 완성하라.
