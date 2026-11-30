@@ -2,7 +2,6 @@ import time
 
 import pytest
 
-from app import ui
 from app.audio import Device
 from app.models import Settings
 from app.pipeline import TranscriptEvent
@@ -24,6 +23,9 @@ def wait_until(root, condition):
 
 
 def test_caption_window_records_saves_and_preserves_transcript_when_restart_cancelled(monkeypatch, tmp_path):
+    pytest.importorskip("tkinter")
+    from app import ui
+
     try:
         root = ui.tk.Tk()
     except ui.tk.TclError:
