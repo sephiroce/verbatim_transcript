@@ -76,13 +76,14 @@ def run_session(settings: Settings, stop: Event, emit, report, metrics,
     process.cpu_percent()
     started = time.perf_counter()
     update_at = started + 1.0
-    duration, inference, peak_rss = 0.0, 0.0, 0.0
+    audio_frames = 0
+    inference, peak_rss = 0.0, 0.0
 
     def snapshot():
         nonlocal peak_rss
         peak_rss = max(peak_rss, process.memory_info().rss / 2**20)
         return Metrics(
-            time.perf_counter() - started, duration, inference,
+            time.perf_counter() - started, audio_frames / RATE, inference,
             pipeline.overlap_samples / RATE, source.dropped if source else 0,
             process.cpu_percent(), peak_rss, gpu_utilization(pipeline.separator),
             pipeline.separator.used_bytes / 2**20, str(pipeline.separator.device),
@@ -97,7 +98,7 @@ def run_session(settings: Settings, stop: Event, emit, report, metrics,
                 pipeline.skip_gap(block)
             else:
                 pipeline.push(block)
-                duration += len(block) / RATE
+                audio_frames += len(block)
             inference += time.perf_counter() - start
             if time.perf_counter() >= update_at:
                 metrics(snapshot())
