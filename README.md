@@ -4,35 +4,38 @@ Windows 11에서 브라우저, 통화 앱, 영상 등 PC에서 재생되는 한�
 
 ## Windows 11 설치
 
-1. **Windows 11 x64**에 [Python 3.11 x64](https://www.python.org/downloads/windows/)를 설치합니다. 설치 옵션에서 Python Launcher와 Tcl/Tk를 포함하고, PowerShell에서 `py -3.11 --version`을 확인합니다.
-2. [Microsoft Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)가 필요합니다. RTX 3050에서 음원을 분리하려면 CUDA 12.8을 지원하는 최신 NVIDIA 드라이버를 설치하고 `nvidia-smi`를 확인합니다. PyTorch CUDA 휠을 사용하므로 별도 CUDA Toolkit 설치는 필요하지 않습니다. [PyTorch 설치 조합](https://pytorch.org/get-started/previous-versions/)
-3. PowerShell에서 프로젝트를 받아 설치합니다. 모델과 패키지 다운로드에는 인터넷 연결이 필요합니다. 모델 약 182MiB와 가상환경·PyTorch CUDA 휠을 위한 디스크 여유를 확보하세요.
+1. **Windows 11 x64**에 [Microsoft Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)가 필요합니다. RTX 3050을 사용할 경우 CUDA 12.8을 지원하는 최신 NVIDIA 드라이버도 준비합니다. [PyTorch 설치 조합](https://pytorch.org/get-started/previous-versions/)
+2. [GitHub Actions의 Windows installer](https://github.com/sephiroce/verbatim_transcript/actions/workflows/windows-installer.yml) 실행에서 **Windows-x64-installer**를 다운로드하고 압축을 풉니다.
+3. `VerbatimTranscript-Setup-x64.exe`를 실행합니다. 설치 파일에는 Python과 자막 창 실행 환경이 포함됩니다. 설치 중 추론 패키지와 모델 약 182MiB를 다운로드합니다. NVIDIA 드라이버가 있으면 **NVIDIA GPU 가속**을 선택할 수 있습니다. 이 옵션을 끄면 CPU 패키지가 설치됩니다.
+4. 설치 후 시작 메뉴에서 **회의록 속기**를 실행합니다. Windows 설정의 **설치된 앱**에서 제거할 수 있습니다. 설치 위치는 `%LOCALAPPDATA%\Programs\VerbatimTranscript`입니다.
+
+## Windows에서 자막 띄우기
+
+1. 자막 창에서 **시작**을 누르고 통화, 브라우저 또는 동영상에서 음성을 재생합니다. 창을 다른 앱 위에 띄울지는 **항상 위**로 설정합니다.
+2. 자기 목소리까지 필요하면 세션을 중지하고 마이크를 선택한 뒤 다시 시작합니다. 마이크가 표시되지 않으면 **장치 새로 고침**을 누르고 Windows의 마이크 설정을 확인합니다.
+3. **중지** 후 마지막 발화가 확정되면 **TXT 저장**을 누릅니다. 저장한 파일에는 화자와 전사 문장만 들어갑니다. 새 세션을 시작하거나 창을 닫을 때 아직 저장하지 않은 전사가 있으면 저장 여부를 묻습니다.
+
+Windows의 활성 재생 장치를 주기적으로 확인해 각각 WASAPI 공유 모드 루프백으로 수집합니다. 기본 장치를 바꾸거나 앱을 서로 다른 장치로 보내도 같은 세션에서 처리하도록 구성했습니다. 보호된 재생이나 독점 모드 스트림의 캡처 범위는 Windows와 드라이버의 제약을 따릅니다. [Microsoft WASAPI 루프백 문서](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording)
+
+## 소스에서 설치 및 실행
+
+설치 파일 없이 소스에서 실행하려면 [Python 3.11 x64](https://www.python.org/downloads/windows/)를 Launcher와 Tcl/Tk를 포함하여 설치합니다. PowerShell에서 `py -3.11 --version`을 확인한 뒤 실행합니다.
 
 ```powershell
 git clone https://github.com/sephiroce/verbatim_transcript.git
 cd verbatim_transcript
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
-```
-
-GPU 없이 설치하려면 마지막 명령에 `-CpuOnly`를 붙입니다. 이 경우 음원 분리도 CPU에서 실행되며 지연이 늘어날 수 있습니다. 스크립트는 프로젝트 안에 `.venv\`와 `models\`를 생성합니다.
-
-## Windows에서 자막 띄우기
-
-```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-1. 자막 창에서 **시작**을 누르고 통화, 브라우저 또는 동영상에서 음성을 재생합니다.
-2. 자기 목소리까지 필요하면 세션을 중지하고 마이크를 선택한 뒤 다시 시작합니다. 마이크가 표시되지 않으면 **장치 새로 고침**을 누르고 Windows의 마이크 설정을 확인합니다.
-3. **중지** 후 마지막 발화가 확정되면 **TXT 저장**을 누릅니다. 저장한 파일에는 화자와 전사 문장만 들어갑니다.
-
-Windows의 활성 재생 장치를 주기적으로 확인해 각각 WASAPI 공유 모드 루프백으로 수집합니다. 기본 장치를 바꾸거나 앱을 서로 다른 장치로 보내도 같은 세션에서 처리하도록 구성했습니다. 보호된 재생이나 독점 모드 스트림의 캡처 범위는 Windows와 드라이버의 제약을 따릅니다. [Microsoft WASAPI 루프백 문서](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording)
+GPU 없이 설치하려면 `setup.ps1` 명령에 `-CpuOnly`를 붙입니다. 이 경우 음원 분리도 CPU에서 실행되며 지연이 늘어날 수 있습니다. 스크립트는 프로젝트 안에 `.venv\`와 `models\`를 생성합니다.
 
 ## 명령줄 실행 및 점검
 
-아래 명령은 프로젝트 루트에서 실행합니다. 실시간 CLI는 Ctrl+C로 중지합니다.
+아래 명령은 프로젝트 루트에서 실행합니다. 설치 앱에서 CLI를 쓰려면 설치 경로에서 `.\.venv\Scripts\python.exe` 대신 `.\python\python.exe`를 사용합니다. 실시간 CLI는 Ctrl+C로 중지합니다.
 
 ```powershell
+.\.venv\Scripts\python.exe -m app --check-install
 .\.venv\Scripts\python.exe -m app --list-devices
 .\.venv\Scripts\python.exe -m app --output .\meeting.txt
 .\.venv\Scripts\python.exe -m app --mic '<마이크 ID>' --output .\meeting.txt
@@ -64,5 +67,11 @@ python3 -m venv .venv
 .venv/bin/python -m pip install numpy scipy pytest
 .venv/bin/python -m pytest -q
 ```
+
+자막 창 테스트까지 포함하려면 Tcl/Tk와 Xvfb가 설치된 환경에서 `xvfb-run -a .venv/bin/python -m pytest -q`를 실행합니다. 테스트에는 모의 오디오와 모의 추론을 사용합니다.
+
+## Windows 설치 파일 빌드
+
+Linux에서 NSIS, curl, sha256sum을 준비하고 `./packaging/build-windows.sh`를 실행하면 `dist/VerbatimTranscript-Setup-x64.exe`와 SHA-256 파일이 생성됩니다. 빌드 스크립트는 배포용 Python 3.11 런타임을 내려받아 해시를 대조합니다. GitHub Actions는 같은 스크립트로 설치 파일을 만들고 Windows 러너에서 CPU 설치와 시작 메뉴 바로 가기를 점검합니다. [Python Build Standalone](https://github.com/astral-sh/python-build-standalone)
 
 Windows 실기에서는 마이크를 끈 상태로 브라우저와 통화 앱 재생부터 확인하고, 이어서 기본·동시 재생 장치, 말 겹침, 60분 연속 전사를 점검합니다. 정량 평가 항목과 RTX 3050 8GB 목표는 [Work.md](Work.md)에 있습니다.

@@ -1,6 +1,7 @@
 """Shared session runner and transcript storage for the CLI and caption window."""
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Event
 import time
 
@@ -13,6 +14,11 @@ class Transcript:
     def __init__(self):
         self.final: list[TranscriptEvent] = []
         self.partial: dict[str, TranscriptEvent] = {}
+        self.saved_count = 0
+
+    @property
+    def has_unsaved(self) -> bool:
+        return len(self.final) > self.saved_count
 
     def update(self, event: TranscriptEvent) -> None:
         if event.final:
@@ -26,7 +32,16 @@ class Transcript:
 
     def save(self, path: Path) -> None:
         ordered = sorted(self.final, key=lambda item: item.start)
-        path.write_text("".join(f"{item.speaker}: {item.text}\n" for item in ordered), encoding="utf-8")
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as file:
+                temporary = Path(file.name)
+                file.writelines(f"{item.speaker}: {item.text}\n" for item in ordered)
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        self.saved_count = len(ordered)
 
 
 @dataclass(frozen=True)

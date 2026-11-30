@@ -11,6 +11,11 @@ from app.session import Transcript, run_session
 
 def launch(settings) -> None:
     root = tk.Tk()
+    configure_window(root, settings)
+    root.mainloop()
+
+
+def configure_window(root: tk.Tk, settings) -> None:
     root.title("회의록 속기")
     root.geometry(f"860x245+{max(0, (root.winfo_screenwidth() - 860) // 2)}+32")
     root.minsize(470, 180)
@@ -20,7 +25,7 @@ def launch(settings) -> None:
 
     toolbar = ttk.Frame(root, padding=(12, 8))
     toolbar.pack(fill="x")
-    ttk.Label(toolbar, text="시스템 오디오 +").pack(side="left", padx=(0, 6))
+    ttk.Label(toolbar, text="마이크").pack(side="left", padx=(0, 6))
     mic_box = ttk.Combobox(toolbar, state="readonly", width=25)
     mic_box.pack(side="left", padx=(0, 6))
     status = tk.StringVar(value="준비")
@@ -31,11 +36,17 @@ def launch(settings) -> None:
     ttk.Label(panel, textvariable=status).pack(side="left")
     ttk.Label(panel, textvariable=usage).pack(side="right")
 
+    captions = ttk.Frame(root)
+    captions.pack(expand=True, fill="both")
+    scroll = ttk.Scrollbar(captions)
+    scroll.pack(side="right", fill="y")
     view = tk.Text(
-        root, wrap="word", height=5, bg="#111827", fg="#f8fafc",
+        captions, wrap="word", height=5, bg="#111827", fg="#f8fafc",
         font=("Malgun Gothic", 16), padx=16, pady=8, relief="flat", state="disabled",
+        yscrollcommand=scroll.set,
     )
     view.pack(expand=True, fill="both")
+    scroll.configure(command=view.yview)
     view.tag_config("partial", foreground="#a5b4fc")
 
     transcript = Transcript()
@@ -48,6 +59,8 @@ def launch(settings) -> None:
 
     def refresh_mics():
         nonlocal microphones
+        selected = mic_box.current()
+        previous = microphones[selected - 1].id if selected > 0 else None
         try:
             microphones = [d for d in list_devices() if not d.loopback]
             mic_box["values"] = ["마이크 끔", *(d.name for d in microphones)]
@@ -55,7 +68,8 @@ def launch(settings) -> None:
             microphones = []
             mic_box["values"] = ["마이크 끔"]
             status.set(str(exc))
-        mic_box.current(0)
+        restored = next((i for i, d in enumerate(microphones, 1) if d.id == previous), 0)
+        mic_box.current(restored)
 
     def render():
         nonlocal last_render
@@ -84,8 +98,11 @@ def launch(settings) -> None:
             start.configure(state="disabled")
             status.set("마지막 발화 처리 중…")
             return
+        if not confirm_save():
+            return
         transcript = Transcript()
         render()
+        save_button.configure(state="disabled")
         usage.set("")
         stop.clear()
         running = True
@@ -110,18 +127,31 @@ def launch(settings) -> None:
         Thread(target=work, name="Transcription", daemon=True).start()
 
     def save():
+        if not transcript.final:
+            return False
+        documents = Path.home() / "Documents"
         path = filedialog.asksaveasfilename(
             title="전사 저장", defaultextension=".txt", filetypes=[("텍스트 파일", "*.txt")],
+            initialdir=documents if documents.is_dir() else Path.home(),
             initialfile="회의록 속기.txt", parent=root,
         )
-        if path:
-            try:
-                transcript.save(Path(path))
-            except OSError as exc:
-                messagebox.showerror("저장 오류", str(exc), parent=root)
+        if not path:
+            return False
+        try:
+            transcript.save(Path(path))
+        except OSError as exc:
+            messagebox.showerror("저장 오류", str(exc), parent=root)
+            return False
+        return True
+
+    def confirm_save():
+        if not transcript.has_unsaved:
+            return True
+        answer = messagebox.askyesnocancel("전사 저장", "현재 전사를 TXT 파일로 저장할까요?", parent=root)
+        return answer is False or (answer is True and save())
 
     def poll():
-        nonlocal running
+        nonlocal running, closing
         changed = False
         while True:
             try:
@@ -146,10 +176,13 @@ def launch(settings) -> None:
                     refresh.configure(state="normal")
         if changed:
             render()
+            save_button.configure(state="normal" if transcript.final else "disabled")
         if closing and not running:
-            root.destroy()
-        else:
-            root.after(60, poll)
+            closing = False
+            if confirm_save():
+                root.destroy()
+                return
+        root.after(60, poll)
 
     def close():
         nonlocal closing
@@ -157,15 +190,21 @@ def launch(settings) -> None:
             closing = True
             stop.set()
             start.configure(state="disabled")
-        else:
+        elif confirm_save():
             root.destroy()
 
     refresh = ttk.Button(toolbar, text="장치 새로 고침", command=refresh_mics)
     refresh.pack(side="left")
-    ttk.Button(toolbar, text="TXT 저장", command=save).pack(side="right")
+    save_button = ttk.Button(toolbar, text="TXT 저장", command=save, state="disabled")
+    save_button.pack(side="right")
     start = ttk.Button(toolbar, text="시작", command=control)
     start.pack(side="right", padx=(0, 8))
+    pinned = tk.BooleanVar(value=True)
+    ttk.Checkbutton(
+        panel, text="항상 위", variable=pinned,
+        command=lambda: root.attributes("-topmost", pinned.get()),
+    ).pack(side="left", padx=(12, 0))
     refresh_mics()
+    root.bind("<Control-s>", lambda _: save())
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(60, poll)
-    root.mainloop()

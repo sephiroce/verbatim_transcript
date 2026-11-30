@@ -11,12 +11,34 @@ from app.models import ROOT, Settings
 from app.session import Transcript, run_session
 
 
+def check_install(settings: Settings) -> None:
+    import tkinter
+
+    import onnxruntime
+    import psutil
+    import sherpa_onnx
+    import torch
+    from torchaudio.models import conv_tasnet_base
+
+    settings.check_files()
+    tkinter.Tcl().eval("package require Tcl")
+    if "CPUExecutionProvider" not in onnxruntime.get_available_providers():
+        raise RuntimeError("ONNX Runtime CPU provider is unavailable.")
+    if sys.platform == "win32":
+        from app.audio import soundcard
+
+        with soundcard():
+            pass
+    print(f"Python {sys.version.split()[0]} · PyTorch {torch.__version__} · CUDA: {torch.cuda.is_available()}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="회의록 속기 · 로컬 한국어 다화자 전사")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ui", action="store_true", help="자막 창 실행")
     mode.add_argument("--list-devices", action="store_true", help="시스템 오디오/마이크 장치 보기")
     mode.add_argument("--wav", type=Path, help="WAV 파일을 로컬에서 전사")
+    mode.add_argument("--check-install", action="store_true", help="설치 파일과 추론 라이브러리 점검")
     parser.add_argument("--mic", metavar="ID", help="시스템 오디오와 함께 캡처할 마이크 ID")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/default.json")
     parser.add_argument("--output", type=Path, help="확정 전사를 UTF-8 TXT로 저장")
@@ -31,6 +53,9 @@ def main() -> int:
             return 0
 
         settings = Settings.load(args.config)
+        if args.check_install:
+            check_install(settings)
+            return 0
         if args.ui:
             from app.ui import launch
 
@@ -65,7 +90,12 @@ def main() -> int:
             args.benchmark.write_text(json.dumps(measurements, indent=2), encoding="utf-8")
         return 0
     except Exception as exc:
-        print(f"오류: {exc}", file=sys.stderr)
+        if args.ui and sys.stderr is None and sys.platform == "win32":
+            from ctypes import windll
+
+            windll.user32.MessageBoxW(None, str(exc), "회의록 속기", 0x10)
+        else:
+            print(f"오류: {exc}", file=sys.stderr)
         return 1
 
 

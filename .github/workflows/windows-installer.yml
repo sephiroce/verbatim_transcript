@@ -1,0 +1,70 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-installer.yml
+      - app/**
+      - configs/**
+      - packaging/**
+      - scripts/**
+      - README.md
+      - requirements.txt
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+      - name: Build Windows installer
+        run: ./packaging/build-windows.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Windows-x64-installer
+          path: dist/VerbatimTranscript-Setup-x64.exe*
+          if-no-files-found: error
+          compression-level: 0
+
+  verify:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Windows-x64-installer
+          path: installer
+      - name: Test the CPU installation without live audio
+        shell: pwsh
+        run: |
+          $setup = Join-Path $PWD "installer\VerbatimTranscript-Setup-x64.exe"
+          $result = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          if ($result.ExitCode -ne 0) {
+            throw "Installer exited with code $($result.ExitCode)"
+          }
+
+          $target = Join-Path $env:LOCALAPPDATA "Programs\VerbatimTranscript"
+          Set-Location $target
+          & .\python\python.exe -X utf8 -m app --check-install
+          if ($LASTEXITCODE -ne 0) {
+            throw "Runtime check failed with code $LASTEXITCODE"
+          }
+          & .\python\python.exe -c "import tkinter; root = tkinter.Tk(); root.withdraw(); root.destroy()"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tk window check failed with code $LASTEXITCODE"
+          }
+          $programs = [Environment]::GetFolderPath("Programs")
+          if (-not (Test-Path (Join-Path $programs "회의록 속기.lnk"))) {
+            throw "Start menu shortcut was not created."
+          }
