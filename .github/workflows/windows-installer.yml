@@ -49,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = Join-Path $PWD "installer\VerbatimTranscript-Setup-x64.exe"
-          $result = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          $result = Start-Process -FilePath $setup -ArgumentList "/S", "/CPU" -Wait -PassThru
           if ($result.ExitCode -ne 0) {
             throw "Installer exited with code $($result.ExitCode)"
           }
@@ -60,7 +60,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Runtime check failed with code $LASTEXITCODE"
           }
-          & .\python\python.exe -c "import tkinter; root = tkinter.Tk(); root.withdraw(); root.destroy()"
+          & .\python\python.exe -c "import tkinter, torch; assert '+cpu' in torch.__version__; root = tkinter.Tk(); root.withdraw(); root.destroy()"
           if ($LASTEXITCODE -ne 0) {
             throw "Tk window check failed with code $LASTEXITCODE"
           }

@@ -4,6 +4,7 @@ SetCompressor /SOLID lzma
 ManifestDPIAware true
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !include "Sections.nsh"
 !include "x64.nsh"
 
@@ -142,10 +143,25 @@ Function .onInit
     StrCmp $0 183 0 +3
     MessageBox MB_OK|MB_ICONEXCLAMATION "회의록 속기 설치 프로그램이 이미 실행 중입니다." /SD IDOK
     Abort
-    SearchPath $0 "nvidia-smi.exe"
-    StrCmp $0 "" 0 +2
-    IfFileExists "$WINDIR\Sysnative\nvidia-smi.exe" 0 +2
+
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/CPU" $1
+    IfErrors detect_gpu no_gpu
+detect_gpu:
+    SearchPath $1 "nvidia-smi.exe"
+    StrCmp $1 "" 0 check_gpu
+    StrCpy $1 "$WINDIR\Sysnative\nvidia-smi.exe"
+    IfFileExists "$1" 0 no_gpu
+check_gpu:
+    nsExec::ExecToStack /TIMEOUT=5000 '"$1" -L'
+    Pop $0
+    Pop $2
+    StrCmp $0 0 0 no_gpu
+    StrCpy $2 $2 4
+    StrCmp $2 "GPU " 0 no_gpu
     !insertmacro SelectSection ${GpuFiles}
+no_gpu:
 FunctionEnd
 
 Function LaunchApp
